@@ -31,7 +31,7 @@ def _f(name: str, default: float) -> float:
         return default
 
 
-DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": "gpt-4.1", "gemini": "gemini-3.5-flash"}
+DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": "gpt-4.1", "gemini": "gemini-3.8-flash"}
 
 
 @dataclass(frozen=True)

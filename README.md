@@ -100,7 +100,7 @@ The Night 0 file is read from `docs/` or `problem_set/`, both gitignored; that t
 
 ```bash
 fly launch --no-deploy --copy-config        # once; the app name is in fly.toml
-fly secrets set --stage GEMINI_API_KEY=... LLM_PROVIDER=gemini LLM_MODEL=gemini-3.5-flash LLM_FALLBACK_PROVIDER=gemini LLM_FALLBACK_MODEL=gemini-3.5-flash-lite,gemini-flash-latest
+fly secrets set --stage GEMINI_API_KEY=... LLM_PROVIDER=gemini LLM_MODEL=gemini-3.8-flash LLM_FALLBACK_PROVIDER=gemini LLM_FALLBACK_MODEL=gemini-3.5-flash-lite GEMINI_THINKING_LEVEL=low
 fly deploy --ha=false                        # exactly one machine
 fly scale count 1
 ```
