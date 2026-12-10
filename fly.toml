@@ -1,4 +1,4 @@
-app = "nightwatch"
+app = "nightwatch-rasak"
 primary_region = "sin"
 
 [build]
