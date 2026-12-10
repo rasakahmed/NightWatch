@@ -141,7 +141,7 @@ async def test_422_takes_turn_and_duplicates_repeat(client):
                                                         "text": "an uncached text nobody can compile"}]})
     orig = compiler.compile_text
 
-    async def failing(text):
+    async def failing(text, *a):
         raise compiler.CompilationError("boom")
     compiler.compile_text = failing
     try:
@@ -158,7 +158,7 @@ async def test_failed_session_start_uses_default(client):
                     default=("HOLD", "MULE_ACTIVITY"))
     orig = compiler.compile_text
 
-    async def failing(text):
+    async def failing(text, *a):
         raise compiler.CompilationError("boom")
     compiler.compile_text = failing
     try:
@@ -184,9 +184,9 @@ async def test_late_events_while_slow_compile_are_not_a_gap(client):
     compiler.seed(text, cond_rule({"all": []}, "DECLINE"))
     orig = compiler.compile_text
 
-    async def slow(t):
+    async def slow(t, *a):
         await asyncio.sleep(GAP_MS / 1000 * 2)
-        return await orig(t)
+        return await orig(t, *a)
     compiler.compile_text = slow
     try:
         upd = ev(s, 2, "RULES_UPDATE", 2, rules={"version": "2", "default": {"decision": "APPROVE", "reason": "NONE"},

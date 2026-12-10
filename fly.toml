@@ -1,4 +1,4 @@
-app = "nightwatch-CHANGE-ME"
+app = "nightwatch"
 primary_region = "sin"
 
 [build]
