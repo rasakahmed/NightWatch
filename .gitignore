@@ -10,3 +10,4 @@ venv/
 .pytest_cache/
 .DS_Store
 *.log
+NIGHT_WATCH_MASTER_PROMPT.md
