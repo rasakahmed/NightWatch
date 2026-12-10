@@ -54,6 +54,8 @@ class SessionState:
     gap_blocked_on: int | None = None
     ended_at: float | None = None
     cleanup_task: asyncio.Task | None = None
+    rules_generation: int = 0                 # bumped by every SESSION_START / RULES_UPDATE processed
+    late_compile_task: asyncio.Task | None = None
 
 
 def default_ruleset(rules: Any) -> CompiledRuleset:

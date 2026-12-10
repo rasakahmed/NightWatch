@@ -31,7 +31,7 @@ def _f(name: str, default: float) -> float:
         return default
 
 
-DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": "gpt-4.1", "gemini": "gemini-2.5-flash"}
+DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": "gpt-4.1", "gemini": "gemini-3.5-flash"}
 
 
 @dataclass(frozen=True)
@@ -42,10 +42,12 @@ class Settings:
     fallback_model: str
     timeout_s: float
     compile_budget_s: float
+    start_compile_budget_s: float
     max_concurrency: int
     anthropic_effort: str
     openai_reasoning_effort: str
     gemini_thinking_budget: int | None
+    gemini_thinking_level: str
 
     @staticmethod
     def load() -> "Settings":
@@ -56,11 +58,13 @@ class Settings:
             fallback_model=os.environ.get("LLM_FALLBACK_MODEL", "").strip(),
             timeout_s=_f("LLM_TIMEOUT_S", 3.5),
             compile_budget_s=_f("COMPILE_BUDGET_S", 5.0),
+            start_compile_budget_s=_f("START_COMPILE_BUDGET_S", 6.5),
             max_concurrency=int(_f("LLM_MAX_CONCURRENCY", 16)),
             anthropic_effort=os.environ.get("ANTHROPIC_EFFORT", "low").strip().lower(),
             openai_reasoning_effort=os.environ.get("OPENAI_REASONING_EFFORT", "").strip().lower(),
             gemini_thinking_budget=(int(os.environ["GEMINI_THINKING_BUDGET"])
                                     if os.environ.get("GEMINI_THINKING_BUDGET", "").strip() else None),
+            gemini_thinking_level=os.environ.get("GEMINI_THINKING_LEVEL", "low").strip().lower(),
         )
 
 

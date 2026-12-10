@@ -112,11 +112,15 @@ async def _gemini(model: str, system: str, user: str, timeout: float) -> str:
     body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "maxOutputTokens": 8192}}
-    budget = settings().gemini_thinking_budget
-    if budget is None and "flash" in model and "2.5" in model:
-        budget = 0          # 2.5 Flash thinks by default: turn it off for latency
-    if budget is not None and budget >= 0:
-        body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": budget}
+    if model.startswith("gemini-2"):
+        budget = settings().gemini_thinking_budget
+        if budget is None and "flash" in model:
+            budget = 0          # 2.5 Flash thinks by default: turn it off for latency
+        if budget is not None and budget >= 0:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": budget}
+    elif settings().gemini_thinking_level:
+        # Gemini 3.x: thinking level (measured: "low" is fastest and exact on our rules)
+        body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": settings().gemini_thinking_level}
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     r = await _http().post(url, json=body, timeout=timeout, headers={"x-goog-api-key": key})
     if r.status_code != 200:
@@ -139,31 +143,42 @@ async def _call(provider: str, model: str, system: str, user: str, timeout: floa
     return text
 
 
+def _attempt_models() -> list[tuple[str, str]]:
+    s = settings()
+    out = [(s.provider, s.model)]
+    if s.fallback_provider:
+        for m in s.fallback_model.split(","):
+            if m.strip() and (s.fallback_provider, m.strip()) not in out:
+                out.append((s.fallback_provider, m.strip()))
+    return out
+
+
 async def complete(system: str, user: str, deadline: float) -> str:
-    """deadline: loop.time() by which an answer is needed."""
+    """deadline: loop.time() by which an answer is needed.
+
+    Cycles primary -> fallbacks -> primary ... until the deadline. An overloaded / rate-limited model (503/429)
+    is left at once for the next one; per-call timeout keeps one hung call from eating the whole budget.
+    """
     s = settings()
     loop = asyncio.get_running_loop()
-    attempts = [(s.provider, s.model)]
-    if s.fallback_provider and s.fallback_model:
-        attempts.append((s.fallback_provider, s.fallback_model))
-    errors = []
-    for i, (prov, model) in enumerate(attempts):
+    models = _attempt_models()
+    errors: list[str] = []
+    i = 0
+    while True:
         remaining = deadline - loop.time()
-        if remaining < 0.3:
+        if remaining < 0.4:
             break
-        # leave the fallback a chance when there is one
-        timeout = min(s.timeout_s, remaining) if i + 1 < len(attempts) else remaining
-        for tryno in range(2):
-            try:
-                return await _call(prov, model, system, user, timeout)
-            except (LLMError, httpx.HTTPError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as exc:
-                errors.append(f"{prov}: {type(exc).__name__}: {str(exc)[:200]}")
-                log.warning("llm %s/%s failed: %s", prov, model, errors[-1])
-                # rate limited / overloaded: one short pause and retry if the budget allows
-                if tryno == 0 and isinstance(exc, LLMError) and exc.retryable and deadline - loop.time() > 2.0:
-                    await asyncio.sleep(0.8)
-                    remaining = deadline - loop.time()
-                    timeout = min(s.timeout_s, remaining) if i + 1 < len(attempts) else remaining
-                    continue
-                break
-    raise LLMError("; ".join(errors) or "no time left")
+        prov, model = models[i % len(models)]
+        # one call may use up to timeout_s, or everything left when that is close to the end anyway
+        timeout = remaining if remaining < s.timeout_s + 1.0 or len(models) == 1 and i == 0 else s.timeout_s
+        try:
+            return await _call(prov, model, system, user, timeout)
+        except (LLMError, httpx.HTTPError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as exc:
+            errors.append(f"{prov}/{model}: {type(exc).__name__}: {str(exc)[:160]}")
+            log.warning("llm %s/%s failed: %s", prov, model, errors[-1])
+            if isinstance(exc, LLMError) and not exc.retryable and "HTTP 4" in str(exc) and len(models) == 1:
+                break   # a hard client error on the only model will not get better
+        i += 1
+        if i % len(models) == 0:
+            await asyncio.sleep(min(0.4, max(0.0, deadline - loop.time() - 0.5)))
+    raise LLMError("; ".join(errors[-4:]) or "no time left")

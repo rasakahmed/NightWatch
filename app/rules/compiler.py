@@ -372,13 +372,13 @@ async def compile_text(text: str, deadline: float | None = None) -> dict:
     return res
 
 
-async def compile_ruleset(rules: Any) -> CompiledRuleset:
+async def compile_ruleset(rules: Any, budget_s: float | None = None) -> CompiledRuleset:
     if not isinstance(rules, dict):
         raise CompilationError("ruleset is not an object")
     default = rules.get("default") or {}
     enabled = [r for r in rules.get("rules") or [] if isinstance(r, dict) and r.get("enabled") is True]
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + llm.settings().compile_budget_s
+    deadline = loop.time() + (budget_s if budget_s is not None else llm.settings().compile_budget_s)
     results = await compile_many([str(r.get("text", "")) for r in enabled], deadline)
     compiled: list[CompiledRule] = []
     for r, res in zip(enabled, results):

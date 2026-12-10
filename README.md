@@ -75,12 +75,14 @@ uvicorn app.main:app --port 8080
 |---|---|---|
 | `LLM_PROVIDER` | `anthropic` | `openai`, `anthropic` or `gemini` |
 | `LLM_MODEL` | per provider | e.g. `gpt-4.1`, `claude-opus-5-5` |
-| `LLM_FALLBACK_PROVIDER`, `LLM_FALLBACK_MODEL` | empty | used immediately when the primary fails |
+| `LLM_FALLBACK_PROVIDER`, `LLM_FALLBACK_MODEL` | empty | comma-separated fallback models; primary and fallbacks are cycled until the budget runs out |
 | `LLM_TIMEOUT_S` | `3.5` | per call (when a fallback exists) |
-| `COMPILE_BUDGET_S` | `5.0` | hard budget for compiling one ruleset |
+| `COMPILE_BUDGET_S` | `5.0` | hard budget for compiling a RULES_UPDATE ruleset |
+| `START_COMPILE_BUDGET_S` | `6.5` | budget for SESSION_START (always sent alone) |
 | `LLM_MAX_CONCURRENCY` | `16` | concurrent LLM calls |
 | `OPENAI_REASONING_EFFORT` | empty | for `o*` / `gpt-5*` models |
-| `GEMINI_THINKING_BUDGET` | empty | empty = thinking off on 2.5 Flash; a number sets the budget |
+| `GEMINI_THINKING_BUDGET` | empty | Gemini 2.x: empty = thinking off on Flash; a number sets the budget |
+| `GEMINI_THINKING_LEVEL` | `low` | Gemini 3.x thinking level |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | none | only from the environment or `.env`; never logged |
 
 ## Tests
@@ -98,7 +100,7 @@ The Night 0 file is read from `docs/` or `problem_set/`, both gitignored; that t
 
 ```bash
 fly launch --no-deploy --copy-config        # once; the app name is in fly.toml
-fly secrets set --stage GEMINI_API_KEY=... LLM_PROVIDER=gemini LLM_MODEL=gemini-2.5-flash
+fly secrets set --stage GEMINI_API_KEY=... LLM_PROVIDER=gemini LLM_MODEL=gemini-3.5-flash LLM_FALLBACK_PROVIDER=gemini LLM_FALLBACK_MODEL=gemini-3.5-flash-lite,gemini-flash-latest
 fly deploy --ha=false                        # exactly one machine
 fly scale count 1
 ```

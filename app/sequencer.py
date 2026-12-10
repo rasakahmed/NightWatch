@@ -160,6 +160,8 @@ def reset() -> None:
     """Drop every session (tests)."""
     for s in SESSIONS.values():
         _cancel_gap(s)
+        if s.late_compile_task is not None:
+            s.late_compile_task.cancel()
         if s.cleanup_task is not None:
             s.cleanup_task.cancel()
     SESSIONS.clear()

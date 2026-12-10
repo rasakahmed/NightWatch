@@ -223,3 +223,64 @@ async def test_sessions_isolated(client):
     assert rb[1]["decision"] == "APPROVE" and rb[1]["balance_after"] == 800
     rb2 = await post(client, transfer(b, 3, 3, 100))
     assert rb2[1]["decision"] == "APPROVE" and rb2[1]["balance_after"] == 700
+
+
+async def test_failed_ruleset_is_installed_late_when_llm_recovers(client):
+    from app import processor
+    s = await started(client)
+    text = "late rule text"
+    compiler.seed(text, cond_rule({"all": []}, "DECLINE", "MULE_ACTIVITY"))
+    orig = compiler.compile_many
+    state = {"fail": True}
+
+    async def flaky(texts, *a):
+        if state["fail"]:
+            return [compiler.CompilationError("503") for _ in texts]
+        return await orig(texts, *a)
+    compiler.compile_many = flaky
+    old_pause = processor.LATE_RETRY_PAUSE_S
+    processor.LATE_RETRY_PAUSE_S = 0.05
+    try:
+        upd = ev(s, 2, "RULES_UPDATE", 2, rules={"version": "2", "default": {"decision": "APPROVE", "reason": "NONE"},
+                                                 "rules": [{"id": "R-L", "priority": 1, "enabled": True, "text": text}]})
+        assert await post(client, upd) == (422, {"error": "COMPILATION_FAILED"})
+        st, body = await post(client, transfer(s, 3, 3, 100))
+        assert body["decision"] == "APPROVE"            # still the previous (empty) ruleset
+        state["fail"] = False
+        await asyncio.sleep(0.2)
+        st, body = await post(client, transfer(s, 4, 4, 100))
+        assert body["decision"] == "DECLINE" and body["matched_rules"] == ["R-L"]
+        assert await post(client, upd) == (422, {"error": "COMPILATION_FAILED"})   # duplicate keeps its answer
+    finally:
+        compiler.compile_many = orig
+        processor.LATE_RETRY_PAUSE_S = old_pause
+
+
+async def test_late_compile_abandoned_when_newer_ruleset_arrives(client):
+    from app import processor
+    s = await started(client)
+    text = "stale late rule"
+    compiler.seed(text, cond_rule({"all": []}, "DECLINE", "MULE_ACTIVITY"))
+    orig = compiler.compile_many
+    state = {"fail": True}
+
+    async def flaky(texts, *a):
+        if state["fail"] and text in texts:
+            return [compiler.CompilationError("503") for _ in texts]
+        return await orig(texts, *a)
+    compiler.compile_many = flaky
+    old_pause = processor.LATE_RETRY_PAUSE_S
+    processor.LATE_RETRY_PAUSE_S = 0.1
+    try:
+        upd = ev(s, 2, "RULES_UPDATE", 2, rules={"version": "2", "default": {"decision": "APPROVE", "reason": "NONE"},
+                                                 "rules": [{"id": "R-OLD", "priority": 1, "enabled": True, "text": text}]})
+        assert (await post(client, upd))[0] == 422
+        newer = ev(s, 3, "RULES_UPDATE", 3, rules={"version": "3", "default": {"decision": "HOLD", "reason": "NONE"}, "rules": []})
+        assert (await post(client, newer))[0] == 200
+        state["fail"] = False
+        await asyncio.sleep(0.3)
+        _, body = await post(client, transfer(s, 4, 4, 100))
+        assert body["decision"] == "HOLD" and body["matched_rules"] == []
+    finally:
+        compiler.compile_many = orig
+        processor.LATE_RETRY_PAUSE_S = old_pause
