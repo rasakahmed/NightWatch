@@ -54,7 +54,7 @@ class Settings:
             fallback_provider=os.environ.get("LLM_FALLBACK_PROVIDER", "").strip().lower(),
             fallback_model=os.environ.get("LLM_FALLBACK_MODEL", "").strip(),
             timeout_s=_f("LLM_TIMEOUT_S", 3.5),
-            compile_budget_s=_f("COMPILE_BUDGET_S", 5.5),
+            compile_budget_s=_f("COMPILE_BUDGET_S", 5.0),
             max_concurrency=int(_f("LLM_MAX_CONCURRENCY", 16)),
             anthropic_effort=os.environ.get("ANTHROPIC_EFFORT", "low").strip().lower(),
             openai_reasoning_effort=os.environ.get("OPENAI_REASONING_EFFORT", "").strip().lower(),
