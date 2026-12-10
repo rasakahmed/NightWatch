@@ -48,9 +48,10 @@ HTTP (FastAPI, raw body) ─► validator ─► sequencer ─► processor ─�
   share one future. A 422 takes its seq's turn and is replayed; a 400 never creates a slot.
 - **Facts.** `facts` lists every built-in and feature read by any enabled rule of the live ruleset, in
   evaluation order, with `null` for missing values. `event.*` fields and undefined names are never echoed.
-- **Combination policy** (the spec is silent): the most severe matched decision wins
-  (DECLINE > HOLD > APPROVE). Reasons are listed in evaluation order, de-duplicated, with `NONE` dropped when another
-  reason is present. It is isolated in `combine()` and `COMBINATION_POLICY`.
+- **Combination policy** (as clarified by the organisers): the strictest matched decision wins
+  (DECLINE > HOLD > APPROVE). `reason_codes` holds only the reasons of matched rules whose decision is the winning
+  one, in evaluation order, de-duplicated, with `NONE` dropped when another reason is present. `matched_rules` still
+  lists every matched rule. It is isolated in `combine()` and `COMBINATION_POLICY`.
 - **Compiler.** Decision, reason, freeze and stop are parsed deterministically from the fixed outcome words (quoted
   memo words are removed first). The LLM supplies only the condition tree. Its output is checked: every keyword is
   whitelisted or `undefined:<slug>`, every number appears in the text, every string is quoted in the text or is a

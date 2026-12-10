@@ -64,7 +64,7 @@ def test_stop_and_combination():
     ]))
     out = evaluate(rs, lambda n: MISSING)
     assert out.decision == "DECLINE"
-    assert out.reason_codes == ["MULE_ACTIVITY", "ACCOUNT_TAKEOVER"]
+    assert out.reason_codes == ["ACCOUNT_TAKEOVER"]
     assert [r.id for r in out.matched] == ["r1", "r2", "r3"]
 
 
@@ -85,6 +85,11 @@ def test_combine_reasons():
     assert combine([R("a", 1, "APPROVE", "NONE")], "HOLD", "X") == ("APPROVE", ["NONE"])
     assert combine([R("a", 1, "APPROVE", "NONE"), R("b", 1, "HOLD", "CARD_TESTING"), R("c", 1, "HOLD", "CARD_TESTING")],
                    "APPROVE", "NONE") == ("HOLD", ["CARD_TESTING"])
+    # Only reasons of rules whose decision is the winning one, in evaluation order, deduped.
+    assert combine([R("a", 1, "HOLD", "MULE_ACTIVITY"), R("b", 2, "DECLINE", "CARD_TESTING"),
+                    R("c", 3, "HOLD", "ACCOUNT_TAKEOVER"), R("d", 4, "DECLINE", "MULE_ACTIVITY"),
+                    R("e", 5, "DECLINE", "CARD_TESTING")],
+                   "APPROVE", "NONE") == ("DECLINE", ["CARD_TESTING", "MULE_ACTIVITY"])
 
 
 def test_echoed_facts_order_and_filtering():

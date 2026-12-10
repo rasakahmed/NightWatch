@@ -33,7 +33,7 @@ async def test_approve_hold_decline_balances(client):
     assert (h["decision"], h["balance_after"], h["matched_rules"]) == ("HOLD", 77900, ["R-H"])
     _, d = await post(client, transfer(s, 4, 3, 6000))
     assert (d["decision"], d["reason_codes"], d["matched_rules"], d["balance_after"]) == \
-        ("DECLINE", ["MULE_ACTIVITY", "ACCOUNT_TAKEOVER"], ["R-D", "R-H"], 77900)
+        ("DECLINE", ["MULE_ACTIVITY"], ["R-D", "R-H"], 77900)
     assert d["actions"] == []
 
 
