@@ -93,7 +93,7 @@ async def _openai(model: str, system: str, user: str, timeout: float) -> str:
         raise LLMError("OPENAI_API_KEY not set")
     body: dict = {"model": model, "response_format": {"type": "json_object"},
                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-    if model.startswith(("o1", "o3", "o4", "gpt-5")):   # reasoning models reject temperature
+    if model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6")):   # reasoning models reject temperature
         if settings().openai_reasoning_effort:
             body["reasoning_effort"] = settings().openai_reasoning_effort
     else:
