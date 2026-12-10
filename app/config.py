@@ -45,6 +45,7 @@ class Settings:
     max_concurrency: int
     anthropic_effort: str
     openai_reasoning_effort: str
+    gemini_thinking_budget: int | None
 
     @staticmethod
     def load() -> "Settings":
@@ -58,6 +59,8 @@ class Settings:
             max_concurrency=int(_f("LLM_MAX_CONCURRENCY", 16)),
             anthropic_effort=os.environ.get("ANTHROPIC_EFFORT", "low").strip().lower(),
             openai_reasoning_effort=os.environ.get("OPENAI_REASONING_EFFORT", "").strip().lower(),
+            gemini_thinking_budget=(int(os.environ["GEMINI_THINKING_BUDGET"])
+                                    if os.environ.get("GEMINI_THINKING_BUDGET", "").strip() else None),
         )
 
 

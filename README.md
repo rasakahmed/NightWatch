@@ -56,8 +56,9 @@ HTTP (FastAPI, raw body) ─► validator ─► sequencer ─► processor ─�
   whitelisted or `undefined:<slug>`, every number appears in the text, every string is quoted in the text or is a
   published enum, feature windows match "N minutes", boundary words fit the operator, and nesting is at most 5.
   A failed check gets one retry with the errors. Results are cached by the sha256 of the text, so identical texts
-  always compile to identical rules, and concurrent compiles of one text are deduplicated. Every enabled rule of a
-  ruleset compiles in parallel within `COMPILE_BUDGET_S`. Only a total failure (LLM down, or no valid JSON) gives
+  always compile to identical rules, and concurrent compiles of one text are deduplicated. All uncached rules of a
+  ruleset go to the LLM in ONE request (failures are retried together in one more), within `COMPILE_BUDGET_S`;
+  a 429/5xx gets one short retry. Only a total failure (LLM down, or no valid JSON) gives
   `422 COMPILATION_FAILED`.
 
 ## Run locally
@@ -79,6 +80,7 @@ uvicorn app.main:app --port 8080
 | `COMPILE_BUDGET_S` | `5.0` | hard budget for compiling one ruleset |
 | `LLM_MAX_CONCURRENCY` | `16` | concurrent LLM calls |
 | `OPENAI_REASONING_EFFORT` | empty | for `o*` / `gpt-5*` models |
+| `GEMINI_THINKING_BUDGET` | empty | empty = thinking off on 2.5 Flash; a number sets the budget |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | none | only from the environment or `.env`; never logged |
 
 ## Tests
@@ -96,7 +98,7 @@ The Night 0 file is read from `docs/` or `problem_set/`, both gitignored; that t
 
 ```bash
 fly launch --no-deploy --copy-config        # once; the app name is in fly.toml
-fly secrets set OPENAI_API_KEY=... LLM_PROVIDER=openai LLM_MODEL=...
+fly secrets set --stage GEMINI_API_KEY=... LLM_PROVIDER=gemini LLM_MODEL=gemini-2.5-flash
 fly deploy --ha=false                        # exactly one machine
 fly scale count 1
 ```

@@ -139,15 +139,15 @@ async def test_422_takes_turn_and_duplicates_repeat(client):
     upd = ev(s, 2, "RULES_UPDATE", 2, rules={"version": "2", "default": {"decision": "APPROVE", "reason": "NONE"},
                                              "rules": [{"id": "R-X", "priority": 1, "enabled": True,
                                                         "text": "an uncached text nobody can compile"}]})
-    orig = compiler.compile_text
+    orig = compiler.compile_many
 
-    async def failing(text, *a):
-        raise compiler.CompilationError("boom")
-    compiler.compile_text = failing
+    async def failing(texts, *a):
+        return [compiler.CompilationError("boom") for _ in texts]
+    compiler.compile_many = failing
     try:
         assert await post(client, upd) == (422, {"error": "COMPILATION_FAILED"})
     finally:
-        compiler.compile_text = orig
+        compiler.compile_many = orig
     assert await post(client, upd) == (422, {"error": "COMPILATION_FAILED"})
     assert (await post(client, swap(s, 3)))[0] == 200
 
@@ -156,15 +156,15 @@ async def test_failed_session_start_uses_default(client):
     s = sid()
     e = start_event(s, rules=[{"id": "R-X", "priority": 1, "enabled": True, "text": "never seeded text"}],
                     default=("HOLD", "MULE_ACTIVITY"))
-    orig = compiler.compile_text
+    orig = compiler.compile_many
 
-    async def failing(text, *a):
-        raise compiler.CompilationError("boom")
-    compiler.compile_text = failing
+    async def failing(texts, *a):
+        return [compiler.CompilationError("boom") for _ in texts]
+    compiler.compile_many = failing
     try:
         assert await post(client, e) == (422, {"error": "COMPILATION_FAILED"})
     finally:
-        compiler.compile_text = orig
+        compiler.compile_many = orig
     st, body = await post(client, transfer(s, 2, 2, 100))
     assert st == 200 and body["decision"] == "HOLD" and body["reason_codes"] == ["MULE_ACTIVITY"]
     assert body["matched_rules"] == [] and body["facts"] == {}
@@ -182,12 +182,12 @@ async def test_late_events_while_slow_compile_are_not_a_gap(client):
     s = await started(client)
     text = "slow rule text"
     compiler.seed(text, cond_rule({"all": []}, "DECLINE"))
-    orig = compiler.compile_text
+    orig = compiler.compile_many
 
     async def slow(t, *a):
         await asyncio.sleep(GAP_MS / 1000 * 2)
         return await orig(t, *a)
-    compiler.compile_text = slow
+    compiler.compile_many = slow
     try:
         upd = ev(s, 2, "RULES_UPDATE", 2, rules={"version": "2", "default": {"decision": "APPROVE", "reason": "NONE"},
                                                  "rules": [{"id": "R-D", "priority": 1, "enabled": True, "text": text}]})
@@ -195,7 +195,7 @@ async def test_late_events_while_slow_compile_are_not_a_gap(client):
         await asyncio.sleep(0.02)
         st, body = await post(client, transfer(s, 3, 3, 100))
     finally:
-        compiler.compile_text = orig
+        compiler.compile_many = orig
     assert (await tu)[0] == 200
     assert body["decision"] == "DECLINE"
 

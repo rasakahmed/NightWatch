@@ -113,3 +113,48 @@ async def test_best_effort_after_two_failed_checks(monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
     out = await compiler.compile_text("If the thing is 3 or more, hold it as mule activity and keep checking the rest.")
     assert out["when"]["fact"].startswith("undefined:") and out["decision"] == "HOLD"
+
+
+async def test_ruleset_compiles_in_one_request_and_retries_only_failures(monkeypatch):
+    compiler.clear_cache()
+    calls = []
+    t1 = "If the amount is 50000 Taka or more, decline it as mule activity and keep checking the rest."
+    t2 = "If the customer failed to log in 3 or more times in the 30 minutes before this event, hold it as an account takeover and keep checking the rest."
+    first = ('{"rules": [{"key": "r1", "when": {"fact": "event.amount", "op": "gte", "value": 50000}},'
+             ' {"key": "r2", "when": {"fact": "f.failed_logins_25m", "op": "gte", "value": 3}}]}')
+    second = '{"rules": [{"key": "r2", "when": {"fact": "f.failed_logins_30m", "op": "gte", "value": 3}}]}'
+    answers = iter([first, second])
+
+    async def fake(system, user, deadline):
+        calls.append(user)
+        return next(answers)
+    monkeypatch.setattr(llm, "complete", fake)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    rs = await compiler.compile_ruleset({"version": "v", "default": {"decision": "APPROVE", "reason": "NONE"}, "rules": [
+        {"id": "A", "priority": 1, "enabled": True, "text": t1},
+        {"id": "B", "priority": 2, "enabled": True, "text": t2},
+        {"id": "C", "priority": 3, "enabled": True, "text": t1},          # duplicate text: compiled once
+        {"id": "D", "priority": 4, "enabled": False, "text": "never compiled"},
+    ]})
+    assert len(calls) == 2
+    assert "[r1]" in calls[0] and "[r2]" in calls[0]
+    assert "[r1]" not in calls[1] and "failed these checks" in calls[1]
+    assert [r.id for r in rs.rules] == ["A", "B", "C"]
+    assert rs.rules[1].when == {"fact": "f.failed_logins_30m", "op": "gte", "value": 3}
+    assert rs.fact_names == ["f.failed_logins_30m"]
+
+
+async def test_concurrent_rulesets_share_inflight_compile(monkeypatch):
+    import asyncio
+    compiler.clear_cache()
+    calls = []
+
+    async def fake(system, user, deadline):
+        calls.append(user)
+        await asyncio.sleep(0.05)
+        return '{"rules": [{"key": "r1", "when": {"all": []}}]}'
+    monkeypatch.setattr(llm, "complete", fake)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    text = "Approve it with no fraud reason and keep checking the rest when all of an empty list of conditions are met, which is always true."
+    a, b = await asyncio.gather(compiler.compile_text(text), compiler.compile_text(text))
+    assert a == b and len(calls) == 1

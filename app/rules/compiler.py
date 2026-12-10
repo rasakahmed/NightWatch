@@ -18,7 +18,7 @@ from app.rules.ast import (DECISIONS, LIST_OPERATORS, MAX_DEPTH, OPERATORS, REAS
                            CompiledRuleset, depth, iter_leaves)
 from app.rules.evaluator import echoed_facts, sort_rules
 from app.rules.keywords import ALL_KEYWORDS, UNDEFINED_PREFIX
-from app.rules.prompt import SYSTEM_PROMPT, user_message
+from app.rules.prompt import SYSTEM_PROMPT, batch_message
 from app.validator import AGE_BANDS, ENTRY_MODES, EVENT_TYPES, RAILS, SEGMENTS, VERDICTS
 
 log = logging.getLogger("nightwatch.compiler")
@@ -196,10 +196,10 @@ def check_rule(text: str, rule: dict, outcome: dict) -> list[str]:
             errs.append("gt used but the text has no 'more than'")
         if op == "lt" and not re.search(r"less than|fewer than|under|below|shorter than", unquoted):
             errs.append("lt used but the text has no 'less than'")
-    then = rule.get("then") or {}
-    if then.get("decision") not in DECISIONS:
+    then = rule.get("then") if isinstance(rule.get("then"), dict) else {}
+    if outcome.get("decision") is None and then.get("decision") not in DECISIONS:
         errs.append("then.decision must be APPROVE/HOLD/DECLINE")
-    if then.get("reason") not in REASONS:
+    if outcome.get("reason") is None and then.get("reason") not in REASONS:
         errs.append("then.reason must be a reason code")
     return errs
 
@@ -228,62 +228,148 @@ def _coerce_undefined(when: Any) -> Any:
     return when
 
 
-async def _llm_compile(text: str, deadline: float) -> dict:
-    outcome = parse_outcome(text)
-    loop = asyncio.get_running_loop()
-    best: dict | None = None
-    error: str | None = None
-    for attempt in range(2):
-        if attempt and deadline - loop.time() < 1.0:
-            break
-        try:
-            raw = await llm.complete(SYSTEM_PROMPT, user_message(text, error), deadline)
-            obj = extract_json(raw)
-            if not isinstance(obj, dict) or "when" not in obj:
-                raise ValueError("output has no 'when'")
-            obj["when"] = normalize_cond(obj["when"])
-        except llm.LLMError:
-            raise
-        except (ValueError, TypeError, KeyError) as exc:
-            error = f"invalid JSON output: {exc}"
-            log.warning("compile attempt %d invalid: %s", attempt + 1, error)
+def _parse_batch(raw: str, keys: list[str]) -> dict[str, Any]:
+    obj = extract_json(raw)
+    if isinstance(obj, dict) and isinstance(obj.get("rules"), list):
+        items = obj["rules"]
+    elif isinstance(obj, list):
+        items = obj
+    elif isinstance(obj, dict) and "when" in obj and len(keys) == 1:
+        items = [obj]
+    else:
+        raise ValueError("expected {\"rules\": [...]}")
+    out: dict[str, Any] = {}
+    keyed = all(isinstance(it, dict) and it.get("key") in keys for it in items)
+    for pos, it in enumerate(items):
+        k = it.get("key") if keyed else (keys[pos] if pos < len(keys) else None)
+        if k is None or not isinstance(it, dict) or "when" not in it:
             continue
-        errs = check_rule(text, obj, outcome)
-        if not errs:
-            return _finalize(obj, outcome)
-        log.warning("compile attempt %d failed checks: %s", attempt + 1, "; ".join(errs))
-        best = obj
-        error = "; ".join(errs)
-    if best is None:
-        raise CompilationError(f"no valid translation ({error})")
-    best["when"] = _coerce_undefined(best["when"])
-    log.warning("accepting best-effort translation for text sha=%s", text_key(text)[:10])
-    return _finalize(best, outcome)
+        try:
+            out[k] = {**it, "when": normalize_cond(it["when"])}
+        except (ValueError, TypeError, KeyError) as exc:
+            out[k] = ValueError(f"invalid condition: {exc}")
+    return out
 
 
-async def compile_text(text: str, deadline: float | None = None) -> dict:
-    key = text_key(text)
-    hit = _CACHE.get(key)
-    if hit is not None:
-        return hit
-    if not llm.available():
-        raise CompilationError("no LLM configured and text not cached")
+async def _llm_compile_many(texts: list[str], deadline: float) -> list[Any]:
+    """Compile several texts with ONE LLM request (plus one retry request for failures)."""
+    n = len(texts)
+    keys = [f"r{i + 1}" for i in range(n)]
+    outcomes = [parse_outcome(t) for t in texts]
+    results: list[Any] = [None] * n
+    best: list[dict | None] = [None] * n
+    errors: list[str | None] = [None] * n
+    pending = list(range(n))
+    loop = asyncio.get_running_loop()
+    for attempt in range(2):
+        if not pending or (attempt and deadline - loop.time() < 1.0):
+            break
+        msg = batch_message([(keys[i], texts[i], errors[i]) for i in pending])
+        try:
+            raw = await llm.complete(SYSTEM_PROMPT, msg, deadline)
+            items = _parse_batch(raw, [keys[i] for i in pending])
+        except llm.LLMError:
+            if attempt == 0:
+                raise
+            break
+        except (ValueError, TypeError, KeyError) as exc:
+            for i in pending:
+                errors[i] = f"invalid JSON output: {exc}"
+            log.warning("compile attempt %d invalid JSON: %s", attempt + 1, exc)
+            continue
+        still = []
+        for i in pending:
+            obj = items.get(keys[i])
+            if obj is None or isinstance(obj, Exception):
+                errors[i] = f"no valid rule for key {keys[i]}: {obj}"
+                still.append(i)
+                continue
+            errs = check_rule(texts[i], obj, outcomes[i])
+            if not errs:
+                try:
+                    results[i] = _finalize(obj, outcomes[i])
+                    continue
+                except ValueError as exc:
+                    errs = [str(exc)]
+            log.warning("compile attempt %d failed checks (%s): %s", attempt + 1, keys[i], "; ".join(errs))
+            best[i] = obj
+            errors[i] = "; ".join(errs)
+            still.append(i)
+        pending = still
+    for i in pending:
+        if best[i] is None:
+            results[i] = CompilationError(f"no valid translation ({errors[i]})")
+            continue
+        try:
+            best[i]["when"] = _coerce_undefined(best[i]["when"])
+            results[i] = _finalize(best[i], outcomes[i])
+            log.warning("accepting best-effort translation for text sha=%s", text_key(texts[i])[:10])
+        except ValueError as exc:
+            results[i] = CompilationError(str(exc))
+    return results
+
+
+async def _run_batch(jobs: list[tuple[str, str]], deadline: float) -> None:
+    try:
+        results = await _llm_compile_many([t for _, t in jobs], deadline)
+    except Exception as exc:  # noqa: BLE001 - LLM down: every job fails
+        results = [CompilationError(f"LLM failed: {exc}")] * len(jobs)
+    for (key, _), res in zip(jobs, results):
+        fut = _INFLIGHT.pop(key, None)
+        if isinstance(res, dict):
+            _CACHE[key] = res
+            if fut is not None and not fut.done():
+                fut.set_result(res)
+        elif fut is not None and not fut.done():
+            fut.set_exception(res if isinstance(res, BaseException) else CompilationError(str(res)))
+
+
+async def compile_many(texts: list[str], deadline: float | None = None) -> list[Any]:
+    """Compiled rule (dict) or CompilationError per text. Uncached texts share one LLM request;
+    a text already being compiled elsewhere is awaited, not compiled twice."""
     loop = asyncio.get_running_loop()
     if deadline is None:
         deadline = loop.time() + llm.settings().compile_budget_s
-    fut = _INFLIGHT.get(key)
-    if fut is None:
-        fut = loop.create_task(_llm_compile(text, deadline))
-        _INFLIGHT[key] = fut
-        fut.add_done_callback(lambda f: _INFLIGHT.pop(key, None))
-    try:
-        result = await asyncio.wait_for(asyncio.shield(fut), max(0.1, deadline - loop.time() + 0.2))
-    except asyncio.TimeoutError:
-        raise CompilationError("compile timed out")
-    except llm.LLMError as exc:
-        raise CompilationError(f"LLM failed: {exc}")
-    _CACHE[key] = result
-    return result
+    futs: dict[str, asyncio.Future] = {}
+    jobs: list[tuple[str, str]] = []
+    for t in texts:
+        k = text_key(t)
+        if k in _CACHE or k in futs:
+            continue
+        if k in _INFLIGHT:
+            futs[k] = _INFLIGHT[k]
+            continue
+        fut = loop.create_future()
+        _INFLIGHT[k] = fut
+        futs[k] = fut
+        jobs.append((k, t))
+    if jobs:
+        if llm.available():
+            loop.create_task(_run_batch(jobs, deadline))
+        else:
+            for k, _ in jobs:
+                _INFLIGHT.pop(k, None)
+                futs[k].set_exception(CompilationError("no LLM configured and text not cached"))
+    out: list[Any] = []
+    for t in texts:
+        k = text_key(t)
+        if k in _CACHE:
+            out.append(_CACHE[k])
+            continue
+        try:
+            out.append(await asyncio.wait_for(asyncio.shield(futs[k]), max(0.1, deadline - loop.time() + 0.2)))
+        except asyncio.TimeoutError:
+            out.append(CompilationError("compile timed out"))
+        except CompilationError as exc:
+            out.append(exc)
+    return out
+
+
+async def compile_text(text: str, deadline: float | None = None) -> dict:
+    res = (await compile_many([text], deadline))[0]
+    if isinstance(res, BaseException):
+        raise res
+    return res
 
 
 async def compile_ruleset(rules: Any) -> CompiledRuleset:
@@ -293,8 +379,7 @@ async def compile_ruleset(rules: Any) -> CompiledRuleset:
     enabled = [r for r in rules.get("rules") or [] if isinstance(r, dict) and r.get("enabled") is True]
     loop = asyncio.get_running_loop()
     deadline = loop.time() + llm.settings().compile_budget_s
-    results = await asyncio.gather(*(compile_text(str(r.get("text", "")), deadline) for r in enabled),
-                                   return_exceptions=True)
+    results = await compile_many([str(r.get("text", "")) for r in enabled], deadline)
     compiled: list[CompiledRule] = []
     for r, res in zip(enabled, results):
         if isinstance(res, BaseException):

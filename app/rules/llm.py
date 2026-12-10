@@ -16,7 +16,16 @@ log = logging.getLogger("nightwatch.llm")
 
 
 class LLMError(Exception):
-    pass
+    def __init__(self, msg: str, retryable: bool = False) -> None:
+        super().__init__(msg)
+        self.retryable = retryable
+
+
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _http_error(provider: str, r: httpx.Response) -> LLMError:
+    return LLMError(f"{provider} HTTP {r.status_code}: {r.text[:300]}", retryable=r.status_code in RETRYABLE_STATUS)
 
 
 _client: httpx.AsyncClient | None = None
@@ -68,7 +77,7 @@ async def _anthropic(model: str, system: str, user: str, timeout: float) -> str:
         body["fallbacks"] = "default"
     r = await _http().post("https://api.anthropic.com/v1/messages", json=body, headers=headers, timeout=timeout)
     if r.status_code != 200:
-        raise LLMError(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
+        raise _http_error("anthropic", r)
     data = r.json()
     if data.get("stop_reason") == "refusal":
         raise LLMError("anthropic refusal")
@@ -92,7 +101,7 @@ async def _openai(model: str, system: str, user: str, timeout: float) -> str:
     r = await _http().post("https://api.openai.com/v1/chat/completions", json=body, timeout=timeout,
                            headers={"authorization": f"Bearer {key}"})
     if r.status_code != 200:
-        raise LLMError(f"openai HTTP {r.status_code}: {r.text[:300]}")
+        raise _http_error("openai", r)
     return r.json()["choices"][0]["message"]["content"] or ""
 
 
@@ -102,11 +111,16 @@ async def _gemini(model: str, system: str, user: str, timeout: float) -> str:
         raise LLMError("GEMINI_API_KEY not set")
     body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "maxOutputTokens": 8192}}
+    budget = settings().gemini_thinking_budget
+    if budget is None and "flash" in model and "2.5" in model:
+        budget = 0          # 2.5 Flash thinks by default: turn it off for latency
+    if budget is not None and budget >= 0:
+        body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": budget}
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     r = await _http().post(url, json=body, timeout=timeout, headers={"x-goog-api-key": key})
     if r.status_code != 200:
-        raise LLMError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
+        raise _http_error("gemini", r)
     parts = r.json()["candidates"][0]["content"]["parts"]
     return "".join(p.get("text", "") for p in parts)
 
@@ -139,9 +153,17 @@ async def complete(system: str, user: str, deadline: float) -> str:
             break
         # leave the fallback a chance when there is one
         timeout = min(s.timeout_s, remaining) if i + 1 < len(attempts) else remaining
-        try:
-            return await _call(prov, model, system, user, timeout)
-        except (LLMError, httpx.HTTPError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as exc:
-            errors.append(f"{prov}: {type(exc).__name__}: {str(exc)[:200]}")
-            log.warning("llm %s/%s failed: %s", prov, model, errors[-1])
+        for tryno in range(2):
+            try:
+                return await _call(prov, model, system, user, timeout)
+            except (LLMError, httpx.HTTPError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as exc:
+                errors.append(f"{prov}: {type(exc).__name__}: {str(exc)[:200]}")
+                log.warning("llm %s/%s failed: %s", prov, model, errors[-1])
+                # rate limited / overloaded: one short pause and retry if the budget allows
+                if tryno == 0 and isinstance(exc, LLMError) and exc.retryable and deadline - loop.time() > 2.0:
+                    await asyncio.sleep(0.8)
+                    remaining = deadline - loop.time()
+                    timeout = min(s.timeout_s, remaining) if i + 1 < len(attempts) else remaining
+                    continue
+                break
     raise LLMError("; ".join(errors) or "no time left")

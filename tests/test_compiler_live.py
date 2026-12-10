@@ -1,4 +1,7 @@
-"""Live LLM translation accuracy over the corpus. Run: pytest -m live tests/test_compiler_live.py -s"""
+"""Live LLM translation accuracy over the corpus. Run: pytest -m live tests/test_compiler_live.py -s
+
+Rules are sent in batches of 5 (like a ruleset), one batch every 7 s to stay within free-tier rate limits.
+"""
 import asyncio
 import json
 import time
@@ -10,6 +13,8 @@ from app.rules import compiler, llm
 from app.rules.compiler import normalize_cond
 
 CORPUS = [json.loads(l) for l in (Path(__file__).parent / "compiler_corpus.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+BATCH = 5
+PAUSE_S = 7.0
 
 pytestmark = [pytest.mark.live, pytest.mark.skipif(not llm.available(), reason="no LLM key configured")]
 
@@ -22,24 +27,22 @@ def _expected(case):
 
 async def test_corpus_accuracy():
     compiler.clear_cache()
-    sem = asyncio.Semaphore(8)
-    lat = []
-
-    async def one(case):
-        async with sem:
-            t0 = time.perf_counter()
-            try:
-                got = await compiler.compile_text(case["text"])
-            except Exception as exc:  # noqa: BLE001
-                got = {"error": str(exc)}
-            lat.append(time.perf_counter() - t0)
-            return case, got
-
-    results = await asyncio.gather(*(one(c) for c in CORPUS))
-    wrong = [(c["text"], _expected(c), g) for c, g in results if g != _expected(c)]
+    loop = asyncio.get_running_loop()
+    results, lat = [], []
+    for start in range(0, len(CORPUS), BATCH):
+        chunk = CORPUS[start:start + BATCH]
+        t0 = time.perf_counter()
+        got = await compiler.compile_many([c["text"] for c in chunk], loop.time() + llm.settings().compile_budget_s)
+        lat.append(time.perf_counter() - t0)
+        results += list(zip(chunk, got))
+        await asyncio.sleep(PAUSE_S)
+    wrong = []
+    for c, g in results:
+        g = {"error": str(g)} if isinstance(g, BaseException) else g
+        if g != _expected(c):
+            wrong.append((c["text"], _expected(c), g))
     for text, exp, got in wrong:
         print("\nTEXT:", text, "\nEXPECTED:", json.dumps(exp, ensure_ascii=False), "\nGOT:     ", json.dumps(got, ensure_ascii=False))
     acc = 1 - len(wrong) / len(CORPUS)
-    lat.sort()
-    print(f"\naccuracy {acc:.1%} ({len(CORPUS) - len(wrong)}/{len(CORPUS)}), latency p50 {lat[len(lat)//2]:.2f}s max {lat[-1]:.2f}s")
+    print(f"\naccuracy {acc:.1%} ({len(CORPUS) - len(wrong)}/{len(CORPUS)}), batch latency min {min(lat):.2f}s max {max(lat):.2f}s")
     assert acc >= 0.95

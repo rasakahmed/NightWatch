@@ -246,15 +246,24 @@ If the text describes a count/sum/window/score the tables do not define, use "un
 - Outcome words: "approve it" -> APPROVE; "hold it (for the analysts)" -> HOLD; "decline it" -> DECLINE. Reasons: "as an account takeover" -> ACCOUNT_TAKEOVER; "as mule activity" -> MULE_ACTIVITY; "as a social engineering scam" -> SOCIAL_ENGINEERING_SCAM; "as card testing" -> CARD_TESTING; "as a dormant reactivation" -> DORMANT_REACTIVATION; "with no fraud reason" -> NONE. "and freeze the account" -> freeze true (otherwise false). "don't check any further rules" -> stop true; "keep checking the rest" -> stop false. The outcome may come first or last, in one sentence or two; it is never part of the condition.
 - Words inside double quotes are data only (a memo word like "decline" is not an outcome).
 
-# Examples
+# Several rules at once
+The user message lists one or more rules, each with a key (r1, r2, ...). Translate each rule on its own, independently
+of the others, and answer with ONE JSON object:
+{"rules": [{"key": "r1", "when": ..., "then": {...}, "stop": ...}, {"key": "r2", ...}, ...]}
+with one entry per key, in the same order. Some rules may come with errors from a previous attempt: fix those.
+
+# Examples (single rules; in your answer wrap them in the "rules" list with their key)
 """ + "\n".join(
     f"TEXT: {t}\nJSON: {json.dumps(j, ensure_ascii=False)}\n" for t, j in _EXAMPLES
 )
 
 
-def user_message(text: str, error: str | None = None) -> str:
-    msg = f"TEXT: {text}\nJSON:"
-    if error:
-        msg = (f"TEXT: {text}\n\nYour previous answer failed these checks: {error}\n"
-               f"Fix it. Output only the corrected JSON object.\nJSON:")
-    return msg
+def batch_message(items: list[tuple[str, str, str | None]]) -> str:
+    """items: (key, text, previous error or None)."""
+    parts = []
+    for key, text, error in items:
+        part = f"[{key}] TEXT: {text}"
+        if error:
+            part += f"\n[{key}] Your previous answer failed these checks: {error}. Fix it."
+        parts.append(part)
+    return "\n\n".join(parts) + '\n\nAnswer with {"rules": [...]} only.'
